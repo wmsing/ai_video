@@ -173,6 +173,7 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
           initialData: entries,
           defaultVideoPath: _selectedVideoPath,
           mainFolderPath: _mainFolderPath,
+          srtFilePath: _selectedSrtPath,
           onSave: (result) async {
             _srtController.text = result;
             await _saveSrt();
@@ -191,6 +192,7 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
           initialData: const [],
           defaultVideoPath: _selectedVideoPath,
           mainFolderPath: _mainFolderPath,
+          srtFilePath: null, // New file, no path yet
           onSave: (result) {
             createdSrt = result;
           },
@@ -507,12 +509,14 @@ class _StructuredSrtDialog extends StatefulWidget {
   final List<SrtEntry> initialData;
   final String? defaultVideoPath;
   final String? mainFolderPath;
+  final String? srtFilePath; // Fixed path context for pinning
   final Function(String)? onSave;
 
   const _StructuredSrtDialog({
     required this.initialData,
     this.defaultVideoPath,
     this.mainFolderPath,
+    this.srtFilePath,
     this.onSave,
   });
 
@@ -531,10 +535,14 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   double _currentSpeed = 1.0;
   String? _videoError;
   Timer? _positionTimer;
+  final ScrollController _scrollController = ScrollController();
+  int? _pinnedIndex;
+  bool _isScrollingToPin = false;
 
   @override
   void initState() {
     super.initState();
+    _loadPin();
     entries = List<SrtEntry>.from(widget.initialData);
     controllers = entries.map((entry) {
       return {
@@ -557,6 +565,56 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     _positionTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
       if (mounted && _videoController != null && _videoController!.value.isInitialized) {
         setState(() {});
+      }
+    });
+  }
+
+  Future<void> _loadPin() async {
+    if (widget.srtFilePath == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    final pin = prefs.getInt('pin_${widget.srtFilePath}');
+    if (pin != null) {
+      setState(() {
+        _pinnedIndex = pin;
+        _isScrollingToPin = true;
+      });
+      // Scroll to pinned index after build
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients && _pinnedIndex != null) {
+          int targetIndex = entries.indexWhere((e) => e.index == _pinnedIndex);
+          if (targetIndex != -1) {
+            // Using 135.0 as a more conservative height estimate to avoid scrolling too far down
+            _scrollController.animateTo(
+              targetIndex * 136.0,
+              duration: const Duration(milliseconds: 1000),
+              curve: Curves.easeOutCubic,
+            ).then((_) {
+              if (mounted) {
+                setState(() {
+                  _isScrollingToPin = false;
+                });
+              }
+            });
+          } else {
+            setState(() => _isScrollingToPin = false);
+          }
+        } else {
+          setState(() => _isScrollingToPin = false);
+        }
+      });
+    }
+  }
+
+  Future<void> _togglePin(int entryIndex) async {
+    if (widget.srtFilePath == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      if (_pinnedIndex == entryIndex) {
+        _pinnedIndex = null;
+        prefs.remove('pin_${widget.srtFilePath}');
+      } else {
+        _pinnedIndex = entryIndex;
+        prefs.setInt('pin_${widget.srtFilePath}', entryIndex);
       }
     });
   }
@@ -745,6 +803,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
       f.dispose();
     }
     _videoController?.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -785,9 +844,11 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
             const SizedBox(width: 16),
           ],
         ),
-        body: Column(
+        body: Stack(
           children: [
-            if (_showVideoPlayer && _videoController != null)
+            Column(
+              children: [
+                if (_showVideoPlayer && _videoController != null)
               Container(
                 color: Colors.black,
                 child: _videoController!.value.isInitialized
@@ -825,19 +886,36 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
               ),
             Expanded(
               child: ListView.builder(
+                controller: _scrollController,
                 padding: const EdgeInsets.all(16),
                 itemCount: entries.length,
                 itemBuilder: (context, index) {
+                  final isPinned = _pinnedIndex == (index + 1);
                   return Card(
                     key: keys[index],
+                    color: isPinned ? Colors.yellow.shade50 : null,
+                    elevation: isPinned ? 4 : 1,
                     child: Padding(
                       padding: const EdgeInsets.all(12.0),
                       child: Column(
                         children: [
                           Row(
                             children: [
-                              CircleAvatar(child: Text('${index + 1}')),
-                              const SizedBox(width: 16),
+                              IconButton(
+                                icon: Icon(
+                                  isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                                  color: isPinned ? Colors.orange : Colors.grey,
+                                  size: 20,
+                                ),
+                                tooltip: isPinned ? '取消釘選' : '釘選此行',
+                                onPressed: () => _togglePin(index + 1),
+                              ),
+                              CircleAvatar(
+                                radius: 14,
+                                backgroundColor: isPinned ? Colors.orange : Theme.of(context).primaryColor,
+                                child: Text('${index + 1}', style: const TextStyle(fontSize: 12, color: Colors.white)),
+                              ),
+                              const SizedBox(width: 12),
                               Expanded(
                                 child: TextField(
                                   controller: controllers[index]['text'],
@@ -896,7 +974,23 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
             ),
           ],
         ),
-        floatingActionButton: FloatingActionButton(
+        if (_isScrollingToPin)
+          Container(
+            color: Colors.white.withOpacity(0.8),
+            child: const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('正在跳轉至釘選位置...', style: TextStyle(color: Colors.grey)),
+                ],
+              ),
+            ),
+          ),
+      ],
+    ),
+    floatingActionButton: FloatingActionButton(
           onPressed: _addItem,
           child: const Icon(Icons.add),
         ),

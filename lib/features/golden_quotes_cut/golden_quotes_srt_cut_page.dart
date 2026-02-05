@@ -90,6 +90,7 @@ class GoldenQuotesSrtCutPage extends StatefulWidget {
 
 class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
   String _aspectRatio = '16:9';
+  String _selectedStyle = 'zoo2';
   String? _selectedVideoPath;
   String? _selectedSrtPath;
   String? _projectRoot;
@@ -99,6 +100,8 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
   String _terminalOutput = '';
   String? _outputFolderPath;
   final TextEditingController _srtController = TextEditingController();
+
+  final List<String> _styles = ['zoo', 'king', 'king_bg', 'bird_bg', 'scare_bg', 'zoo2'];
 
   @override
   void initState() {
@@ -163,36 +166,39 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
       return;
     }
 
-    final result = await showDialog<String>(
+    await showDialog<String>(
       context: context,
       builder: (context) {
         return _StructuredSrtDialog(
           initialData: entries,
           defaultVideoPath: _selectedVideoPath,
           mainFolderPath: _mainFolderPath,
+          onSave: (result) async {
+            _srtController.text = result;
+            await _saveSrt();
+          },
         );
       },
     );
-
-    if (result != null) {
-      _srtController.text = result;
-      await _saveSrt();
-    }
   }
 
   Future<void> _createNewSrt() async {
-    final result = await showDialog<String>(
+    String? createdSrt;
+    await showDialog<String>(
       context: context,
       builder: (context) {
         return _StructuredSrtDialog(
           initialData: const [],
           defaultVideoPath: _selectedVideoPath,
           mainFolderPath: _mainFolderPath,
+          onSave: (result) {
+            createdSrt = result;
+          },
         );
       },
     );
 
-    if (result != null) {
+    if (createdSrt != null) {
       String? fileName = await showDialog<String>(
         context: context,
         builder: (context) {
@@ -229,10 +235,10 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
 
         final newPath = p.join(baseDir, fileName);
         try {
-          await File(newPath).writeAsString(result);
+          await File(newPath).writeAsString(createdSrt!);
           setState(() {
             _selectedSrtPath = newPath;
-            _srtController.text = result;
+            _srtController.text = createdSrt!;
             _status = '新設定檔已創建: ${p.basename(newPath)}';
           });
         } catch (e) {
@@ -287,15 +293,13 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
         throw Exception('找不到虛擬環境中的 Python 執行檔');
       }
 
-      // NOTE: Here you might need a different script or adapt the existing one to support SRT
-      // For now I'll assume it might work if the script is updated, or users use this for editing.
-      final scriptPath = p.join(_projectRoot!, 'tools', 'create_quotes_video.py');
+      final scriptPath = p.join(_projectRoot!, 'tools', 'index2.py');
       
       final result = await Process.run(venvPython, [
         scriptPath,
-        '-i', _selectedVideoPath!,
-        '-c', _selectedSrtPath!,
-        '--aspect', _aspectRatio,
+        '-v', _selectedVideoPath!,
+        '-s', _selectedSrtPath!,
+        '--style', _selectedStyle,
       ]);
 
       String? outputFolder;
@@ -357,6 +361,23 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
                     if (value != null) {
                       setState(() {
                         _aspectRatio = value;
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(width: 16),
+                const Text('樣式：', style: TextStyle(fontSize: 14)),
+                const SizedBox(width: 8),
+                DropdownButton<String>(
+                  value: _selectedStyle,
+                  items: _styles.map((style) => DropdownMenuItem(
+                    value: style,
+                    child: Text(style),
+                  )).toList(),
+                  onChanged: (value) {
+                    if (value != null) {
+                      setState(() {
+                        _selectedStyle = value;
                       });
                     }
                   },
@@ -486,11 +507,13 @@ class _StructuredSrtDialog extends StatefulWidget {
   final List<SrtEntry> initialData;
   final String? defaultVideoPath;
   final String? mainFolderPath;
+  final Function(String)? onSave;
 
   const _StructuredSrtDialog({
     required this.initialData,
     this.defaultVideoPath,
     this.mainFolderPath,
+    this.onSave,
   });
 
   @override
@@ -525,8 +548,8 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     endFocusNodes = List.generate(entries.length, (index) => FocusNode());
 
     for (int i = 0; i < entries.length; i++) {
-      startFocusNodes[i].addListener(() => _onFocusChange(i, 'start'));
-      endFocusNodes[i].addListener(() => _onFocusChange(i, 'end'));
+      startFocusNodes[i].addListener(_onFocusListener);
+      endFocusNodes[i].addListener(_onFocusListener);
     }
 
     _initVideo();
@@ -536,6 +559,28 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
         setState(() {});
       }
     });
+  }
+
+  void _onFocusListener() {
+    if (!mounted) return;
+    for (int i = 0; i < startFocusNodes.length; i++) {
+      if (startFocusNodes[i].hasFocus) {
+        _syncVideoToField(i, 'start');
+        return;
+      }
+      if (endFocusNodes[i].hasFocus) {
+        _syncVideoToField(i, 'end');
+        return;
+      }
+    }
+  }
+
+  void _syncVideoToField(int index, String field) async {
+    if (_videoController != null && _videoController!.value.isInitialized) {
+      final timeStr = controllers[index][field]!.text;
+      final position = _parseSrtTimeToDuration(timeStr);
+      await _videoController!.seekTo(position);
+    }
   }
 
   void _initVideo() {
@@ -562,17 +607,6 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
           });
       } else {
         setState(() => _videoError = '找不到影片檔案: $videoPath');
-      }
-    }
-  }
-
-  void _onFocusChange(int index, String field) async {
-    if ((field == 'start' && startFocusNodes[index].hasFocus) ||
-        (field == 'end' && endFocusNodes[index].hasFocus)) {
-      if (_videoController != null && _videoController!.value.isInitialized) {
-        final timeStr = controllers[index][field]!.text;
-        final position = _parseSrtTimeToDuration(timeStr);
-        await _videoController!.seekTo(position);
       }
     }
   }
@@ -608,20 +642,80 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     }
   }
 
-  void _addItem() {
+  void _addItem({int? afterId}) async {
+    int insertAt = entries.length;
+
+    if (afterId == null && entries.isNotEmpty) {
+      final idController = TextEditingController();
+      final result = await showDialog<int?>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('新增項目'),
+          content: TextField(
+            controller: idController,
+            keyboardType: TextInputType.number,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '插入在第幾個 ID 之後？',
+              hintText: '輸入現有的 ID (如: 5)，留空則加到最後',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, -1),
+              child: const Text('加到最後'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context, int.tryParse(idController.text)),
+              child: const Text('確定'),
+            ),
+          ],
+        ),
+      );
+
+      if (result != null && result != -1) {
+        final idx = entries.indexWhere((e) => e.index == result);
+        if (idx != -1) {
+          insertAt = idx + 1;
+        }
+      }
+    } else if (afterId != null) {
+      final idx = entries.indexWhere((e) => e.index == afterId);
+      if (idx != -1) {
+        insertAt = idx + 1;
+      }
+    }
+
     setState(() {
-      final newIndex = entries.isEmpty ? 1 : entries.last.index + 1;
-      final newEntry = SrtEntry(index: newIndex, startTime: '00:00:00,000', endTime: '00:00:00,000', text: '');
-      entries.add(newEntry);
-      controllers.add({
+      String inheritedTime = '00:00:00,000';
+      if (insertAt > 0 && insertAt <= controllers.length) {
+        inheritedTime = controllers[insertAt - 1]['end']!.text;
+      }
+
+      final newIndex = (insertAt < entries.length) ? entries[insertAt].index : (entries.isEmpty ? 1 : entries.last.index + 1);
+      final newEntry = SrtEntry(index: newIndex, startTime: inheritedTime, endTime: inheritedTime, text: '');
+      
+      entries.insert(insertAt, newEntry);
+      controllers.insert(insertAt, {
         'start': TextEditingController(text: newEntry.startTime),
         'end': TextEditingController(text: newEntry.endTime),
         'text': TextEditingController(text: newEntry.text),
       });
-      keys.add(UniqueKey());
-      startFocusNodes.add(FocusNode()..addListener(() => _onFocusChange(entries.length - 1, 'start')));
-      endFocusNodes.add(FocusNode()..addListener(() => _onFocusChange(entries.length - 1, 'end')));
+      keys.insert(insertAt, UniqueKey());
+      
+      final sn = FocusNode()..addListener(_onFocusListener);
+      final en = FocusNode()..addListener(_onFocusListener);
+      startFocusNodes.insert(insertAt, sn);
+      endFocusNodes.insert(insertAt, en);
+      
+      _reindexEntries();
     });
+  }
+
+  void _reindexEntries() {
+    for (int i = 0; i < entries.length; i++) {
+      entries[i].index = i + 1;
+    }
   }
 
   void _removeItem(int index) {
@@ -634,6 +728,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
       startFocusNodes.removeAt(index);
       endFocusNodes[index].dispose();
       endFocusNodes.removeAt(index);
+      _reindexEntries();
     });
   }
 
@@ -676,7 +771,14 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   ));
                 }
                 final serialized = SrtEntry.serialize(resultEntries);
-                Navigator.pop(context, serialized);
+                if (widget.onSave != null) {
+                  widget.onSave!(serialized);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('SRT 已儲存')),
+                  );
+                } else {
+                  Navigator.pop(context, serialized);
+                }
               },
               child: const Text('儲存'),
             ),
@@ -687,34 +789,38 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
           children: [
             if (_showVideoPlayer && _videoController != null)
               Container(
-                height: 250,
                 color: Colors.black,
                 child: _videoController!.value.isInitialized
-                    ? Stack(
-                        alignment: Alignment.bottomCenter,
+                    ? Column(
                         children: [
-                          GestureDetector(
-                            onTap: () {
-                              setState(() {
-                                _videoController!.value.isPlaying
-                                    ? _videoController!.pause()
-                                    : _videoController!.play();
-                              });
-                            },
-                            child: Center(
-                              child: AspectRatio(
-                                aspectRatio: _videoController!.value.aspectRatio,
-                                child: VideoPlayer(_videoController!),
+                          Container(
+                            height: 250,
+                            child: GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _videoController!.value.isPlaying
+                                      ? _videoController!.pause()
+                                      : _videoController!.play();
+                                });
+                              },
+                              child: Center(
+                                child: AspectRatio(
+                                  aspectRatio: _videoController!.value.aspectRatio,
+                                  child: VideoPlayer(_videoController!),
+                                ),
                               ),
                             ),
                           ),
                           _buildVideoControls(),
                         ],
                       )
-                    : Center(
-                        child: _videoError != null
-                            ? Text(_videoError!, style: const TextStyle(color: Colors.white))
-                            : const CircularProgressIndicator(),
+                    : Container(
+                        height: 250,
+                        child: Center(
+                          child: _videoError != null
+                              ? Text(_videoError!, style: const TextStyle(color: Colors.white))
+                              : const CircularProgressIndicator(),
+                        ),
                       ),
               ),
             Expanded(
@@ -737,6 +843,11 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                                   controller: controllers[index]['text'],
                                   decoration: const InputDecoration(labelText: '字幕文字'),
                                 ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.add_circle_outline, color: Colors.green),
+                                tooltip: '在後方插入',
+                                onPressed: () => _addItem(afterId: entries[index].index),
                               ),
                               IconButton(
                                 icon: const Icon(Icons.delete, color: Colors.red),

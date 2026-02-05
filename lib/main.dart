@@ -8,6 +8,7 @@ import 'features/subtitle/subtitle_page.dart';
 import 'features/embed_subtitle/embed_subtitle_page.dart';
 import 'features/story_video/story_video_page.dart';
 import 'features/golden_quotes_cut/golden_quotes_cut_page.dart';
+import 'features/golden_quotes_cut/golden_quotes_srt_cut_page.dart';
 import 'features/cut_tool/cut_tool_page.dart';
 import 'features/reaction_video/reaction_video_page.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -224,6 +225,19 @@ class _MyHomePageState extends State<MyHomePage> {
                             backgroundColor: Colors.amber.shade100,
                           ),
                           child: const Text('金句CUT'),
+                        ),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                          onPressed: (isFolderSet && isToolsSet) ? () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(builder: (context) => const GoldenQuotesSrtCutPage()),
+                            );
+                          } : null,
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(200, 45),
+                            backgroundColor: Colors.yellow.shade100,
+                          ),
+                          child: const Text('金句CUT (SRT)'),
                         ),
                         const SizedBox(height: 16),
                         ElevatedButton(

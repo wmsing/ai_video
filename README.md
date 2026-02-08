@@ -111,7 +111,13 @@ flutter build macos --release  # or ios, web
 
 ## 系統需求
 
-- **macOS 版本**: macOS 12.0 或以上, Python 3.8+, FFmpeg
+- **macOS 版本**: macOS 12.0 或以上, Python 3.8+, FFmpeg, yt-dlp
+```bash 
+brew install ffmpeg
+brew install yt-dlp
+```
+
+
 - **Web 版本**: 現代瀏覽器 (Chrome, Firefox, Safari), 需搭配後端服務使用
 
 ## 部署到目標 Mac 電腦
@@ -152,7 +158,15 @@ flutter build macos --release
 
 3. 將產生的 `.dmg` 檔案傳送到目標 Mac 並雙擊安裝
 
-### 步驟 3: 在目標 Mac 上設定 Python 環境
+### 步驟 3: 在目標 Mac 上設定基礎環境與 Python
+
+#### 安裝必要影片工具
+
+在終端機執行：
+```bash
+# 安裝 ffmpeg 與 yt-dlp
+brew install ffmpeg yt-dlp
+```
 
 #### 下載並設定 AI 工具
 
@@ -211,7 +225,8 @@ source .venv/bin/python -c "import moviepy; print('MoviePy OK')"
 - 解決方案：確認 `tt_video` 資料夾內有 `.venv` 或 `venv` 目錄，且已正確安裝依賴
 
 **問題：影片下載失敗**
-- 解決方案：確認 FFmpeg 已安裝 (`brew install ffmpeg`)
+- 解決方案：確認已安裝必要工具 (`brew install ffmpeg yt-dlp`)。
+- 便攜式方案：也可以直接將 `ffmpeg` 和 `yt-dlp` 的執行檔放入你選擇的「主資料夾」或「AI 工具路徑」中，程式會優先使用該處的工具。
 
 **問題：字幕提取失敗**
 - 解決方案：檢查 Python 環境是否完整，嘗試重新安裝依賴

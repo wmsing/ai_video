@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:bloc/bloc.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'download_event.dart';
@@ -50,33 +49,121 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
   }
 
   Future<String> _downloadYouTube(String url, String savePath, Emitter<DownloadState> emit) async {
-    final yt = YoutubeExplode();
+    final fileName = 'youtube_${DateTime.now().millisecondsSinceEpoch}.mp4';
+    final filePath = p.join(savePath, fileName);
+    
+    emit(const DownloadLoading(0.1));
+    print('[DownloadBloc] Starting yt-dlp download for $url');
+
     try {
-      final video = await yt.videos.get(url);
-      final manifest = await yt.videos.streamsClient.getManifest(video.id);
-      final streamInfo = manifest.muxed.withHighestBitrate();
-      final stream = yt.videos.streamsClient.get(streamInfo);
+      // 1. Resolve paths for yt-dlp and ffmpeg
+      // We check: 1. The current workspace folder, 2. System PATH, 3. Common macOS locations
+      final ytdlpPath = await _findCommandPath('yt-dlp', [
+        p.join(savePath, 'yt-dlp'),            // Check in user's workspace folder
+        '/Users/wmsing/miniconda3/bin/yt-dlp', 
+        '/usr/local/bin/yt-dlp',               
+        '/opt/homebrew/bin/yt-dlp',            
+      ]);
 
-      final fileName = '${video.title}.mp4'.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-      final filePath = p.join(savePath, fileName);
-      final file = File(filePath);
-      final fileStream = file.openWrite();
+      final ffmpegPath = await _findCommandPath('ffmpeg', [
+        p.join(savePath, 'ffmpeg'),            // Check in user's workspace folder
+        '/opt/homebrew/bin/ffmpeg',            
+        '/usr/local/bin/ffmpeg',               
+      ]);
 
-      final totalBytes = streamInfo.size.totalBytes;
-      var downloadedBytes = 0;
+      print('[DownloadBloc] Using yt-dlp: $ytdlpPath');
+      print('[DownloadBloc] Using ffmpeg: $ffmpegPath');
 
-      await for (final data in stream) {
-        fileStream.add(data);
-        downloadedBytes += data.length;
-        final progress = downloadedBytes / totalBytes;
-        emit(DownloadLoading(progress));
+      final args = [
+        '-f', 'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
+        '--merge-output-format', 'mp4',
+        '--ffmpeg-location', ffmpegPath,
+        '-o', filePath,
+        url,
+      ];
+
+      final process = await Process.start(ytdlpPath, args);
+      
+      // Monitor progress from yt-dlp output
+      process.stdout.transform(SystemEncoding().decoder).listen((data) {
+        // yt-dlp output looks like: [download]  10.0% of 100.00MiB at 1.00MiB/s ETA 01:30
+        final RegExp progressRegExp = RegExp(r'(\d+\.\d+)%');
+        final match = progressRegExp.firstMatch(data);
+        if (match != null) {
+          final progressPercent = double.tryParse(match.group(1)!) ?? 0.0;
+          emit(DownloadLoading(progressPercent / 100.0));
+        }
+        print('[yt-dlp] $data');
+      });
+
+      process.stderr.transform(SystemEncoding().decoder).listen((data) {
+        print('[yt-dlp error] $data');
+      });
+
+      final exitCode = await process.exitCode;
+      if (exitCode != 0) {
+        throw Exception('yt-dlp failed with exit code $exitCode');
       }
 
-      await fileStream.close();
-      return filePath;
-    } finally {
-      yt.close();
+      // 2. Optional: Fix/Re-encode to ensure compatibility (as requested by user)
+      print('[DownloadBloc] Re-encoding for compatibility (libx264)...');
+      final fixedFileName = 'fixed_${fileName}';
+      final fixedPath = p.join(savePath, fixedFileName);
+      
+      final ffmpegArgs = [
+        '-y',
+        '-i', filePath,
+        '-c:v', 'libx264',
+        '-preset', 'ultrafast', // Changed from superfast to ultrafast for more speed
+        '-crf', '23',
+        '-c:a', 'copy',
+        fixedPath
+      ];
+
+      final ffmpegProcess = await Process.start(ffmpegPath, ffmpegArgs);
+      
+      // Pipe FFmpeg output so user knows it's not dead
+      ffmpegProcess.stderr.transform(SystemEncoding().decoder).listen((data) {
+        // FFmpeg progress matches look like: frame=  123 fps= 30 q=23.0 size= 1024kB time=00:00:05.00
+        if (data.contains('time=')) {
+          print('[FFmpeg Fix] $data');
+        }
+      });
+
+      final ffmpegExitCode = await ffmpegProcess.exitCode;
+      if (ffmpegExitCode == 0) {
+        // Delete the unfixed file
+        try { await File(filePath).delete(); } catch (_) {}
+        return fixedPath;
+      } else {
+        print('[DownloadBloc] FFmpeg fix failed code: $ffmpegExitCode');
+        return filePath; 
+      }
+    } catch (e) {
+      print('[DownloadBloc] yt-dlp error: $e');
+      rethrow;
     }
+  }
+
+  /// Helper to find the absolute path of a command (yt-dlp or ffmpeg)
+  Future<String> _findCommandPath(String commandName, List<String> fallbackPaths) async {
+    // 1. Try "which" command
+    try {
+      final result = await Process.run('which', [commandName]);
+      if (result.exitCode == 0) {
+        return result.stdout.toString().trim();
+      }
+    } catch (_) {}
+
+    // 2. Try the fallback paths provided
+    for (final path in fallbackPaths) {
+      if (await File(path).exists()) {
+        return path;
+      }
+    }
+
+    // 3. Last resort: just try the command name and hope it's in the environment
+    return commandName;
   }
 
   Future<String> _downloadM3U8(String url, String savePath, Emitter<DownloadState> emit) async {

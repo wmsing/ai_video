@@ -30,6 +30,15 @@ class CombineReactionVideo extends FfmpegEvent {
   List<Object?> get props => [videoAPath, webcamPath, outputPath, useOverlay];
 }
 
+class MergeStreams extends FfmpegEvent {
+  final String videoPath;
+  final String audioPath;
+  final String outputPath;
+  const MergeStreams(this.videoPath, this.audioPath, this.outputPath);
+  @override
+  List<Object?> get props => [videoPath, audioPath, outputPath];
+}
+
 class CancelFfmpegDownload extends FfmpegEvent {}
 
 // States
@@ -65,6 +74,39 @@ class FfmpegBloc extends Bloc<FfmpegEvent, FfmpegState> {
     on<StartFfmpegDownload>(_onStartDownload);
     on<CancelFfmpegDownload>(_onCancelDownload);
     on<CombineReactionVideo>(_onCombineReactionVideo);
+    on<MergeStreams>(_onMergeStreams);
+  }
+
+  Future<void> _onMergeStreams(MergeStreams event, Emitter<FfmpegState> emit) async {
+    print('[FfmpegBloc] Merge streams: video=${event.videoPath}, audio=${event.audioPath}, output=${event.outputPath}');
+    emit(const FfmpegLoading(0.1));
+    final args = [
+      '-y',
+      '-i', event.videoPath,
+      '-i', event.audioPath,
+      '-c:v', 'copy',
+      '-c:a', 'aac',
+      '-shortest', // Ensure it stops when one stream ends
+      '-movflags', 'faststart', // Good for web playback
+      event.outputPath,
+    ];
+    try {
+      _process = await Process.start('ffmpeg', args);
+    } catch (e) {
+      emit(FfmpegError('ffmpeg failed: $e'));
+      return;
+    }
+    
+    // Drain stdout and stderr to prevent hanging due to full buffers
+    _process!.stdout.listen((_) {});
+    _process!.stderr.listen((data) {
+      final message = String.fromCharCodes(data);
+      print('[FfmpegBloc] Merge stderr: $message');
+    });
+
+    await _process!.exitCode;
+    emit(const FfmpegLoading(1.0));
+    emit(FfmpegSuccess(event.outputPath));
   }
 
   Future<void> _onStartDownload(StartFfmpegDownload event, Emitter<FfmpegState> emit) async {

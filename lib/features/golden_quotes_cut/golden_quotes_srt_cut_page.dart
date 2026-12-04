@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -532,12 +533,56 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   late List<FocusNode> endFocusNodes;
   VideoPlayerController? _videoController;
   bool _showVideoPlayer = true;
+  bool _isVideoFullscreen = false;
+  int _activeEditIndex = 0;
   double _currentSpeed = 1.0;
   String? _videoError;
   Timer? _positionTimer;
   final ScrollController _scrollController = ScrollController();
   int? _pinnedIndex;
   bool _isScrollingToPin = false;
+
+  void _setActiveEditIndex(int index) {
+    if (entries.isEmpty) return;
+    final clamped = index.clamp(0, entries.length - 1);
+    if (_activeEditIndex != clamped) {
+      setState(() => _activeEditIndex = clamped);
+    }
+  }
+
+  void _enterOrExitVideoFullscreen() {
+    setState(() {
+      _isVideoFullscreen = !_isVideoFullscreen;
+      if (_isVideoFullscreen && entries.isNotEmpty) {
+        if (_pinnedIndex != null) {
+          final pinnedListIndex = entries.indexWhere((e) => e.index == _pinnedIndex);
+          if (pinnedListIndex != -1) _activeEditIndex = pinnedListIndex;
+        }
+        _activeEditIndex = _activeEditIndex.clamp(0, entries.length - 1);
+      }
+    });
+  }
+
+  void _save() {
+    final List<SrtEntry> resultEntries = [];
+    for (int i = 0; i < entries.length; i++) {
+      resultEntries.add(SrtEntry(
+        index: i + 1,
+        startTime: controllers[i]['start']!.text,
+        endTime: controllers[i]['end']!.text,
+        text: controllers[i]['text']!.text,
+      ));
+    }
+    final serialized = SrtEntry.serialize(resultEntries);
+    if (widget.onSave != null) {
+      widget.onSave!(serialized);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('SRT 已儲存')),
+      );
+    } else {
+      Navigator.pop(context, serialized);
+    }
+  }
 
   @override
   void initState() {
@@ -623,10 +668,12 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     if (!mounted) return;
     for (int i = 0; i < startFocusNodes.length; i++) {
       if (startFocusNodes[i].hasFocus) {
+        _setActiveEditIndex(i);
         _syncVideoToField(i, 'start');
         return;
       }
       if (endFocusNodes[i].hasFocus) {
+        _setActiveEditIndex(i);
         _syncVideoToField(i, 'end');
         return;
       }
@@ -787,6 +834,11 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
       endFocusNodes[index].dispose();
       endFocusNodes.removeAt(index);
       _reindexEntries();
+      if (entries.isEmpty) {
+        _activeEditIndex = 0;
+      } else {
+        _activeEditIndex = _activeEditIndex.clamp(0, entries.length - 1);
+      }
     });
   }
 
@@ -809,193 +861,212 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog.fullscreen(
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('編輯 SRT 設定檔'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消', style: TextStyle(color: Colors.red)),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyS, meta: true): _save,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): _save,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Dialog.fullscreen(
+          child: Scaffold(
+            appBar: AppBar(
+              title: Text(_isVideoFullscreen ? '全屏預覽' : '編輯 SRT 設定檔'),
+              leading: _isVideoFullscreen
+                  ? IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: '返回字幕編輯',
+                      onPressed: _enterOrExitVideoFullscreen,
+                    )
+                  : null,
+              actions: [
+                if (_isVideoFullscreen)
+                  TextButton.icon(
+                    onPressed: _enterOrExitVideoFullscreen,
+                    icon: const Icon(Icons.fullscreen_exit),
+                    label: const Text('返回編輯'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消', style: TextStyle(color: Colors.red)),
+                ),
+                ElevatedButton(
+                  onPressed: _save,
+                  child: const Text('儲存'),
+                ),
+                const SizedBox(width: 16),
+              ],
             ),
-            ElevatedButton(
-              onPressed: () {
-                final List<SrtEntry> resultEntries = [];
-                for (int i = 0; i < entries.length; i++) {
-                  resultEntries.add(SrtEntry(
-                    index: i + 1,
-                    startTime: controllers[i]['start']!.text,
-                    endTime: controllers[i]['end']!.text,
-                    text: controllers[i]['text']!.text,
-                  ));
-                }
-                final serialized = SrtEntry.serialize(resultEntries);
-                if (widget.onSave != null) {
-                  widget.onSave!(serialized);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('SRT 已儲存')),
-                  );
-                } else {
-                  Navigator.pop(context, serialized);
-                }
-              },
-              child: const Text('儲存'),
-            ),
-            const SizedBox(width: 16),
-          ],
-        ),
-        body: Stack(
-          children: [
-            Column(
+            body: Stack(
               children: [
-                if (_showVideoPlayer && _videoController != null)
-              Container(
-                color: Colors.black,
-                child: _videoController!.value.isInitialized
-                    ? Column(
-                        children: [
-                          Container(
-                            height: 250,
-                            child: GestureDetector(
-                              onTap: () {
-                                setState(() {
-                                  _videoController!.value.isPlaying
-                                      ? _videoController!.pause()
-                                      : _videoController!.play();
-                                });
-                              },
-                              child: Center(
-                                child: AspectRatio(
-                                  aspectRatio: _videoController!.value.aspectRatio,
-                                  child: VideoPlayer(_videoController!),
+                Column(
+                  children: [
+                    if (_showVideoPlayer && _videoController != null)
+                      _buildVideoSection(),
+                    if (_isVideoFullscreen)
+                      _buildFullscreenEditBar()
+                    else
+                      Expanded(
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.all(16),
+                          itemCount: entries.length,
+                          itemBuilder: (context, index) {
+                            final isPinned = _pinnedIndex == (index + 1);
+                            return Card(
+                              key: keys[index],
+                              color: isPinned ? Colors.yellow.shade50 : null,
+                              elevation: isPinned ? 4 : 1,
+                              child: Padding(
+                                padding: const EdgeInsets.all(12.0),
+                                child: Column(
+                                  children: [
+                                    Row(
+                                      children: [
+                                        IconButton(
+                                          icon: Icon(
+                                            isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                                            color: isPinned ? Colors.orange : Colors.grey,
+                                            size: 20,
+                                          ),
+                                          tooltip: isPinned ? '取消釘選' : '釘選此行',
+                                          onPressed: () => _togglePin(index + 1),
+                                        ),
+                                        CircleAvatar(
+                                          radius: 14,
+                                          backgroundColor: isPinned
+                                              ? Colors.orange
+                                              : Theme.of(context).primaryColor,
+                                          child: Text(
+                                            '${index + 1}',
+                                            style: const TextStyle(fontSize: 12, color: Colors.white),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: controllers[index]['text'],
+                                            onTap: () => _setActiveEditIndex(index),
+                                            decoration: const InputDecoration(labelText: '字幕文字'),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(Icons.add_circle_outline, color: Colors.green),
+                                          tooltip: '在後方插入',
+                                          onPressed: () => _addItem(afterId: entries[index].index),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(Icons.delete, color: Colors.red),
+                                          onPressed: () => _removeItem(index),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: TextField(
+                                            controller: controllers[index]['start'],
+                                            focusNode: startFocusNodes[index],
+                                            decoration: InputDecoration(
+                                              labelText: '開始時間',
+                                              suffixIcon: IconButton(
+                                                icon: const Icon(Icons.access_time),
+                                                onPressed: () => _setCurrentTime(index, 'start'),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 16),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: controllers[index]['end'],
+                                            focusNode: endFocusNodes[index],
+                                            decoration: InputDecoration(
+                                              labelText: '結束時間',
+                                              suffixIcon: IconButton(
+                                                icon: const Icon(Icons.access_time),
+                                                onPressed: () => _setCurrentTime(index, 'end'),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                          ),
-                          _buildVideoControls(),
-                        ],
-                      )
-                    : Container(
-                        height: 250,
-                        child: Center(
-                          child: _videoError != null
-                              ? Text(_videoError!, style: const TextStyle(color: Colors.white))
-                              : const CircularProgressIndicator(),
+                            );
+                          },
                         ),
                       ),
-              ),
-            Expanded(
-              child: ListView.builder(
-                controller: _scrollController,
-                padding: const EdgeInsets.all(16),
-                itemCount: entries.length,
-                itemBuilder: (context, index) {
-                  final isPinned = _pinnedIndex == (index + 1);
-                  return Card(
-                    key: keys[index],
-                    color: isPinned ? Colors.yellow.shade50 : null,
-                    elevation: isPinned ? 4 : 1,
-                    child: Padding(
-                      padding: const EdgeInsets.all(12.0),
+                  ],
+                ),
+                if (_isScrollingToPin)
+                  Container(
+                    color: Colors.white.withOpacity(0.8),
+                    child: const Center(
                       child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Row(
-                            children: [
-                              IconButton(
-                                icon: Icon(
-                                  isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                                  color: isPinned ? Colors.orange : Colors.grey,
-                                  size: 20,
-                                ),
-                                tooltip: isPinned ? '取消釘選' : '釘選此行',
-                                onPressed: () => _togglePin(index + 1),
-                              ),
-                              CircleAvatar(
-                                radius: 14,
-                                backgroundColor: isPinned ? Colors.orange : Theme.of(context).primaryColor,
-                                child: Text('${index + 1}', style: const TextStyle(fontSize: 12, color: Colors.white)),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: TextField(
-                                  controller: controllers[index]['text'],
-                                  decoration: const InputDecoration(labelText: '字幕文字'),
-                                ),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.add_circle_outline, color: Colors.green),
-                                tooltip: '在後方插入',
-                                onPressed: () => _addItem(afterId: entries[index].index),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete, color: Colors.red),
-                                onPressed: () => _removeItem(index),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: controllers[index]['start'],
-                                  focusNode: startFocusNodes[index],
-                                  decoration: InputDecoration(
-                                    labelText: '開始時間',
-                                    suffixIcon: IconButton(
-                                      icon: const Icon(Icons.access_time),
-                                      onPressed: () => _setCurrentTime(index, 'start'),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: TextField(
-                                  controller: controllers[index]['end'],
-                                  focusNode: endFocusNodes[index],
-                                  decoration: InputDecoration(
-                                    labelText: '結束時間',
-                                    suffixIcon: IconButton(
-                                      icon: const Icon(Icons.access_time),
-                                      onPressed: () => _setCurrentTime(index, 'end'),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                          CircularProgressIndicator(),
+                          SizedBox(height: 16),
+                          Text('正在跳轉至釘選位置...', style: TextStyle(color: Colors.grey)),
                         ],
                       ),
                     ),
-                  );
-                },
-              ),
+                  ),
+              ],
             ),
-          ],
-        ),
-        if (_isScrollingToPin)
-          Container(
-            color: Colors.white.withOpacity(0.8),
-            child: const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('正在跳轉至釘選位置...', style: TextStyle(color: Colors.grey)),
-                ],
-              ),
-            ),
+            floatingActionButton: _isVideoFullscreen
+                ? null
+                : FloatingActionButton(
+                    onPressed: _addItem,
+                    child: const Icon(Icons.add),
+                  ),
           ),
-      ],
-    ),
-    floatingActionButton: FloatingActionButton(
-          onPressed: _addItem,
-          child: const Icon(Icons.add),
         ),
       ),
     );
+  }
+
+  Widget _buildVideoSection() {
+    final initialized = _videoController!.value.isInitialized;
+    final videoView = GestureDetector(
+      onTap: () {
+        setState(() {
+          _videoController!.value.isPlaying
+              ? _videoController!.pause()
+              : _videoController!.play();
+        });
+      },
+      child: Center(
+        child: initialized
+            ? AspectRatio(
+                aspectRatio: _videoController!.value.aspectRatio,
+                child: VideoPlayer(_videoController!),
+              )
+            : (_videoError != null
+                ? Text(_videoError!, style: const TextStyle(color: Colors.white))
+                : const CircularProgressIndicator()),
+      ),
+    );
+
+    final section = Container(
+      color: Colors.black,
+      height: _isVideoFullscreen ? null : 298,
+      child: Column(
+        children: [
+          Expanded(child: videoView),
+          if (initialized) _buildVideoControls(),
+        ],
+      ),
+    );
+
+    if (_isVideoFullscreen) {
+      return Expanded(child: section);
+    }
+    return section;
   }
 
   Widget _buildVideoControls() {
@@ -1017,7 +1088,9 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                 ),
                 onPressed: () {
                   setState(() {
-                    _videoController!.value.isPlaying ? _videoController!.pause() : _videoController!.play();
+                    _videoController!.value.isPlaying
+                        ? _videoController!.pause()
+                        : _videoController!.play();
                   });
                 },
               ),
@@ -1038,10 +1111,12 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
               DropdownButton<double>(
                 dropdownColor: Colors.black87,
                 value: _currentSpeed,
-                items: [0.5, 1.0, 1.5, 2.0].map((s) => DropdownMenuItem(
-                  value: s,
-                  child: Text('${s}x', style: const TextStyle(color: Colors.white, fontSize: 10)),
-                )).toList(),
+                items: [0.5, 1.0, 1.5, 2.0]
+                    .map((s) => DropdownMenuItem(
+                          value: s,
+                          child: Text('${s}x', style: const TextStyle(color: Colors.white, fontSize: 10)),
+                        ))
+                    .toList(),
                 onChanged: (val) {
                   if (val != null) {
                     setState(() {
@@ -1051,9 +1126,109 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   }
                 },
               ),
+              IconButton(
+                icon: Icon(
+                  _isVideoFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                  color: Colors.white,
+                ),
+                tooltip: _isVideoFullscreen ? '返回字幕編輯' : '全屏播放',
+                onPressed: _enterOrExitVideoFullscreen,
+              ),
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFullscreenEditBar() {
+    if (entries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final index = _activeEditIndex.clamp(0, entries.length - 1);
+    return Material(
+      elevation: 8,
+      color: Theme.of(context).colorScheme.surface,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left),
+                    tooltip: '上一句',
+                    onPressed: index > 0 ? () => _setActiveEditIndex(index - 1) : null,
+                  ),
+                  CircleAvatar(
+                    radius: 12,
+                    child: Text('${index + 1}', style: const TextStyle(fontSize: 11, color: Colors.white)),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: controllers[index]['text'],
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: '字幕文字',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right),
+                    tooltip: '下一句',
+                    onPressed: index < entries.length - 1 ? () => _setActiveEditIndex(index + 1) : null,
+                  ),
+                  TextButton.icon(
+                    onPressed: _enterOrExitVideoFullscreen,
+                    icon: const Icon(Icons.list_alt, size: 18),
+                    label: const Text('完整列表'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: controllers[index]['start'],
+                      focusNode: startFocusNodes[index],
+                      decoration: InputDecoration(
+                        isDense: true,
+                        labelText: '開始時間',
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.access_time, size: 18),
+                          onPressed: () => _setCurrentTime(index, 'start'),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: controllers[index]['end'],
+                      focusNode: endFocusNodes[index],
+                      decoration: InputDecoration(
+                        isDense: true,
+                        labelText: '結束時間',
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.access_time, size: 18),
+                          onPressed: () => _setCurrentTime(index, 'end'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

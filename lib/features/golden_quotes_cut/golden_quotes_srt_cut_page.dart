@@ -616,13 +616,15 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   int? _pinnedIndex;
   bool _isScrollingToPin = false;
 
-  void _setActiveEditIndex(int index, {bool manual = false}) {
+  void _setActiveEditIndex(int index, {bool manual = false, bool unfocus = false}) {
     if (entries.isEmpty) return;
     final clamped = index.clamp(0, entries.length - 1);
     setState(() {
       if (manual) _followVideoCue = false;
       _activeEditIndex = clamped;
     });
+    // Used by prev/next so Space keeps controlling play/pause.
+    if (unfocus) FocusManager.instance.primaryFocus?.unfocus();
   }
 
   void _enterOrExitVideoFullscreen() {
@@ -636,6 +638,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
         _activeEditIndex = _activeEditIndex.clamp(0, entries.length - 1);
       }
     });
+    FocusManager.instance.primaryFocus?.unfocus();
   }
 
   void _save() {
@@ -674,19 +677,38 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   }
 
   bool _isEditingTextField() {
-    final ctx = FocusManager.instance.primaryFocus?.context;
+    final focus = FocusManager.instance.primaryFocus;
+    final ctx = focus?.context;
     if (ctx == null) return false;
     return ctx.widget is EditableText ||
-        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null ||
+        ctx.findAncestorWidgetOfExactType<TextField>() != null ||
+        ctx.findAncestorWidgetOfExactType<TextFormField>() != null;
   }
 
-  KeyEventResult _onEditorKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (event.logicalKey != LogicalKeyboardKey.space) return KeyEventResult.ignored;
-    // Let TextFields keep typing spaces.
-    if (_isEditingTextField()) return KeyEventResult.ignored;
+  /// Global handler so Space / Cmd+S work even when Focus is on buttons/AppBar.
+  bool _onHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!mounted) return false;
+
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return true;
+    }
+
+    final isSaveChord = event.logicalKey == LogicalKeyboardKey.keyS &&
+        (HardwareKeyboard.instance.isMetaPressed ||
+            HardwareKeyboard.instance.isControlPressed);
+    if (isSaveChord) {
+      _save();
+      return true;
+    }
+
+    if (event.logicalKey != LogicalKeyboardKey.space) return false;
+    // Keep Space typing only while a text field is focused.
+    if (_isEditingTextField()) return false;
     _togglePlayPause();
-    return KeyEventResult.handled;
+    return true;
   }
 
   @override
@@ -711,6 +733,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     }
 
     _initVideo();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
 
     _positionTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
       if (!mounted || _videoController == null || !_videoController!.value.isInitialized) {
@@ -994,6 +1017,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _positionTimer?.cancel();
     for (var cMap in controllers) {
       cMap.values.forEach((c) => c.dispose());
@@ -1011,16 +1035,10 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyS, meta: true): _save,
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true): _save,
-      },
-      child: Focus(
-        autofocus: true,
-        onKeyEvent: _onEditorKeyEvent,
-        child: Dialog.fullscreen(
-          child: Scaffold(
+    return Focus(
+      autofocus: true,
+      child: Dialog.fullscreen(
+        child: Scaffold(
             appBar: AppBar(
               title: Text(_isVideoFullscreen ? '全屏預覽' : '編輯 SRT 設定檔'),
               leading: _isVideoFullscreen
@@ -1177,8 +1195,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _buildVideoSection() {
@@ -1301,7 +1318,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                     icon: const Icon(Icons.chevron_left),
                     tooltip: '上一句',
                     onPressed: index > 0
-                        ? () => _setActiveEditIndex(index - 1, manual: true)
+                        ? () => _setActiveEditIndex(index - 1, manual: true, unfocus: true)
                         : null,
                   ),
                   CircleAvatar(
@@ -1323,7 +1340,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                     icon: const Icon(Icons.chevron_right),
                     tooltip: '下一句',
                     onPressed: index < entries.length - 1
-                        ? () => _setActiveEditIndex(index + 1, manual: true)
+                        ? () => _setActiveEditIndex(index + 1, manual: true, unfocus: true)
                         : null,
                   ),
                   TextButton.icon(

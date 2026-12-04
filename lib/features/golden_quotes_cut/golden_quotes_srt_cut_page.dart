@@ -607,6 +607,8 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   bool _showVideoPlayer = true;
   bool _isVideoFullscreen = false;
   int _activeEditIndex = 0;
+  /// When false, prev/next manual selection is kept and not overwritten by playback sync.
+  bool _followVideoCue = true;
   double _currentSpeed = 1.0;
   String? _videoError;
   Timer? _positionTimer;
@@ -614,12 +616,13 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   int? _pinnedIndex;
   bool _isScrollingToPin = false;
 
-  void _setActiveEditIndex(int index) {
+  void _setActiveEditIndex(int index, {bool manual = false}) {
     if (entries.isEmpty) return;
     final clamped = index.clamp(0, entries.length - 1);
-    if (_activeEditIndex != clamped) {
-      setState(() => _activeEditIndex = clamped);
-    }
+    setState(() {
+      if (manual) _followVideoCue = false;
+      _activeEditIndex = clamped;
+    });
   }
 
   void _enterOrExitVideoFullscreen() {
@@ -660,7 +663,13 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     final controller = _videoController;
     if (controller == null || !controller.value.isInitialized) return;
     setState(() {
-      controller.value.isPlaying ? controller.pause() : controller.play();
+      if (controller.value.isPlaying) {
+        controller.pause();
+      } else {
+        // Resume following the playing position after manual prev/next.
+        _followVideoCue = true;
+        controller.play();
+      }
     });
   }
 
@@ -740,9 +749,12 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   }
 
   void _maybeAutoAdvanceActiveEntry() {
+    if (!_followVideoCue) return;
     if (entries.length < 2) return;
     // Only pause sync while user is tweaking start/end times.
     if (_isEditingActiveCueTimes()) return;
+    // Don't yank the row while paused after a manual prev/next.
+    if (!_videoController!.value.isPlaying) return;
 
     final target = _indexForVideoPosition(_videoController!.value.position);
     if (target != _activeEditIndex) {
@@ -806,12 +818,12 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     if (!mounted) return;
     for (int i = 0; i < startFocusNodes.length; i++) {
       if (startFocusNodes[i].hasFocus) {
-        _setActiveEditIndex(i);
+        _setActiveEditIndex(i, manual: true);
         _syncVideoToField(i, 'start');
         return;
       }
       if (endFocusNodes[i].hasFocus) {
-        _setActiveEditIndex(i);
+        _setActiveEditIndex(i, manual: true);
         _syncVideoToField(i, 'end');
         return;
       }
@@ -1085,7 +1097,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                                         Expanded(
                                           child: TextField(
                                             controller: controllers[index]['text'],
-                                            onTap: () => _setActiveEditIndex(index),
+                                            onTap: () => _setActiveEditIndex(index, manual: true),
                                             decoration: const InputDecoration(labelText: '字幕文字'),
                                           ),
                                         ),
@@ -1172,13 +1184,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
   Widget _buildVideoSection() {
     final initialized = _videoController!.value.isInitialized;
     final videoView = GestureDetector(
-      onTap: () {
-        setState(() {
-          _videoController!.value.isPlaying
-              ? _videoController!.pause()
-              : _videoController!.play();
-        });
-      },
+      onTap: _togglePlayPause,
       child: Center(
         child: initialized
             ? AspectRatio(
@@ -1225,13 +1231,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   _videoController!.value.isPlaying ? Icons.pause : Icons.play_arrow,
                   color: Colors.white,
                 ),
-                onPressed: () {
-                  setState(() {
-                    _videoController!.value.isPlaying
-                        ? _videoController!.pause()
-                        : _videoController!.play();
-                  });
-                },
+                onPressed: _togglePlayPause,
               ),
               Expanded(
                 child: VideoProgressIndicator(
@@ -1300,7 +1300,9 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   IconButton(
                     icon: const Icon(Icons.chevron_left),
                     tooltip: '上一句',
-                    onPressed: index > 0 ? () => _setActiveEditIndex(index - 1) : null,
+                    onPressed: index > 0
+                        ? () => _setActiveEditIndex(index - 1, manual: true)
+                        : null,
                   ),
                   CircleAvatar(
                     radius: 12,
@@ -1320,7 +1322,9 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
                   IconButton(
                     icon: const Icon(Icons.chevron_right),
                     tooltip: '下一句',
-                    onPressed: index < entries.length - 1 ? () => _setActiveEditIndex(index + 1) : null,
+                    onPressed: index < entries.length - 1
+                        ? () => _setActiveEditIndex(index + 1, manual: true)
+                        : null,
                   ),
                   TextButton.icon(
                     onPressed: _enterOrExitVideoFullscreen,

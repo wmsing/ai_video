@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -101,8 +102,11 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
   String _terminalOutput = '';
   String? _outputFolderPath;
   final TextEditingController _srtController = TextEditingController();
+  bool _draggingVideo = false;
+  bool _draggingSrt = false;
 
   final List<String> _styles = ['zoo', 'king', 'king_bg', 'bird_bg', 'scare_bg', 'zoo2'];
+  static const _videoExtensions = {'.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm'};
 
   @override
   void initState() {
@@ -124,17 +128,46 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
     });
   }
 
+  Future<void> _applyVideoPath(String path) async {
+    final ext = p.extension(path).toLowerCase();
+    if (!_videoExtensions.contains(ext)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('請拖入影片檔（${_videoExtensions.join(', ')}）')),
+      );
+      return;
+    }
+    setState(() {
+      _selectedVideoPath = path;
+      _status = '已選擇影片: ${p.basename(path)}';
+    });
+  }
+
+  Future<void> _applySrtPath(String path) async {
+    if (p.extension(path).toLowerCase() != '.srt') {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請拖入 .srt 檔案')),
+      );
+      return;
+    }
+    final content = await File(path).readAsString();
+    if (!mounted) return;
+    setState(() {
+      _selectedSrtPath = path;
+      _srtController.text = content;
+      _status = '已選擇 SRT: ${p.basename(path)}';
+    });
+  }
+
   Future<void> _pickVideo() async {
     FilePickerResult? result = await FilePicker.pickFiles(
       type: FileType.video,
       initialDirectory: _mainFolderPath,
     );
 
-    if (result != null) {
-      setState(() {
-        _selectedVideoPath = result.files.single.path;
-        _status = '已選擇影片: ${p.basename(_selectedVideoPath!)}';
-      });
+    if (result != null && result.files.single.path != null) {
+      await _applyVideoPath(result.files.single.path!);
     }
   }
 
@@ -145,15 +178,14 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
       initialDirectory: _mainFolderPath,
     );
 
-    if (result != null) {
-      final path = result.files.single.path!;
-      final content = await File(path).readAsString();
-      setState(() {
-        _selectedSrtPath = path;
-        _srtController.text = content;
-        _status = '已選擇 SRT: ${p.basename(path)}';
-      });
+    if (result != null && result.files.single.path != null) {
+      await _applySrtPath(result.files.single.path!);
     }
+  }
+
+  String? _firstDroppedPath(DropDoneDetails details) {
+    if (details.files.isEmpty) return null;
+    return details.files.first.path;
   }
 
   void _showSrtEditorDialog() async {
@@ -344,10 +376,30 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ElevatedButton.icon(
-              onPressed: _pickVideo,
-              icon: const Icon(Icons.video_library),
-              label: const Text('選擇影片 (MP4/MOV)'),
+            DropTarget(
+              onDragEntered: (_) => setState(() => _draggingVideo = true),
+              onDragExited: (_) => setState(() => _draggingVideo = false),
+              onDragDone: (details) async {
+                setState(() => _draggingVideo = false);
+                final path = _firstDroppedPath(details);
+                if (path != null) await _applyVideoPath(path);
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _draggingVideo ? Colors.deepPurple : Colors.transparent,
+                    width: 2,
+                  ),
+                  color: _draggingVideo ? Colors.deepPurple.withValues(alpha: 0.08) : null,
+                ),
+                child: ElevatedButton.icon(
+                  onPressed: _pickVideo,
+                  icon: const Icon(Icons.video_library),
+                  label: Text(_draggingVideo ? '放開以載入影片' : '選擇影片 (MP4/MOV) / 拖放'),
+                ),
+              ),
             ),
             const SizedBox(height: 8),
             Row(
@@ -395,12 +447,32 @@ class _GoldenQuotesSrtCutPageState extends State<GoldenQuotesSrtCutPage> {
             Row(
               children: [
                 Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _pickSrt,
-                    icon: const Icon(Icons.description),
-                    label: const Text('選擇 SRT 設定檔'),
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: DropTarget(
+                    onDragEntered: (_) => setState(() => _draggingSrt = true),
+                    onDragExited: (_) => setState(() => _draggingSrt = false),
+                    onDragDone: (details) async {
+                      setState(() => _draggingSrt = false);
+                      final path = _firstDroppedPath(details);
+                      if (path != null) await _applySrtPath(path);
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _draggingSrt ? Colors.deepPurple : Colors.transparent,
+                          width: 2,
+                        ),
+                        color: _draggingSrt ? Colors.deepPurple.withValues(alpha: 0.08) : null,
+                      ),
+                      child: ElevatedButton.icon(
+                        onPressed: _pickSrt,
+                        icon: const Icon(Icons.description),
+                        label: Text(_draggingSrt ? '放開以載入 SRT' : '選擇 SRT 設定檔 / 拖放'),
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -582,6 +654,30 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     } else {
       Navigator.pop(context, serialized);
     }
+  }
+
+  void _togglePlayPause() {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    setState(() {
+      controller.value.isPlaying ? controller.pause() : controller.play();
+    });
+  }
+
+  bool _isEditingTextField() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText ||
+        ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _onEditorKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey != LogicalKeyboardKey.space) return KeyEventResult.ignored;
+    // Let TextFields keep typing spaces.
+    if (_isEditingTextField()) return KeyEventResult.ignored;
+    _togglePlayPause();
+    return KeyEventResult.handled;
   }
 
   @override
@@ -910,6 +1006,7 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
       },
       child: Focus(
         autofocus: true,
+        onKeyEvent: _onEditorKeyEvent,
         child: Dialog.fullscreen(
           child: Scaffold(
             appBar: AppBar(

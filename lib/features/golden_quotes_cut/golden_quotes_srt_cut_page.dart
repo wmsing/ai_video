@@ -608,10 +608,52 @@ class _StructuredSrtDialogState extends State<_StructuredSrtDialog> {
     _initVideo();
 
     _positionTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (mounted && _videoController != null && _videoController!.value.isInitialized) {
-        setState(() {});
+      if (!mounted || _videoController == null || !_videoController!.value.isInitialized) {
+        return;
       }
+      _maybeAutoAdvanceActiveEntry();
+      setState(() {});
     });
+  }
+
+  bool _isEditingActiveCueTimes() {
+    if (entries.isEmpty) return false;
+    final i = _activeEditIndex.clamp(0, entries.length - 1);
+    return startFocusNodes[i].hasFocus || endFocusNodes[i].hasFocus;
+  }
+
+  /// Keep the bottom edit row aligned with the current video position.
+  int _indexForVideoPosition(Duration position) {
+    if (entries.isEmpty) return 0;
+
+    for (int i = 0; i < entries.length; i++) {
+      final start = _parseSrtTimeToDuration(controllers[i]['start']!.text);
+      final end = _parseSrtTimeToDuration(controllers[i]['end']!.text);
+      if (position >= start && position <= end) return i;
+    }
+
+    // Between / past cues: land on the next cue after the last finished one.
+    int lastEnded = -1;
+    for (int i = 0; i < entries.length; i++) {
+      final end = _parseSrtTimeToDuration(controllers[i]['end']!.text);
+      if (position > end) lastEnded = i;
+    }
+    if (lastEnded < 0) return 0;
+    if (lastEnded >= entries.length - 1) return entries.length - 1;
+    return lastEnded + 1;
+  }
+
+  void _maybeAutoAdvanceActiveEntry() {
+    if (entries.length < 2) return;
+    // Only pause sync while user is tweaking start/end times.
+    if (_isEditingActiveCueTimes()) return;
+
+    final target = _indexForVideoPosition(_videoController!.value.position);
+    if (target != _activeEditIndex) {
+      _activeEditIndex = target;
+      // Drop leftover text focus so the next cue can keep syncing.
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
   }
 
   Future<void> _loadPin() async {
